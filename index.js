@@ -134,6 +134,13 @@ export function init() {
             </label>
             <button type="button" class="menu_button" id="story-restore">Reset appearance</button>
             <div id="story-avatar">
+              <h4>Character bundle</h4>
+              <input type="file" hidden id="story-stc-file" accept=".stc">
+              <div class="story-connection">
+                <button class="menu_button" type="button" id="story-stc-import">Import .stc</button>
+                <button class="menu_button" type="button" id="story-stc-export" disabled>Export .stc</button>
+              </div>
+              <small id="story-stc-report" aria-live="polite">Import a new character or export the saved card and sprites.</small>
               <h4>Character sprites</h4>
               <small>Saved for this character in this browser. Select a Mini 1.4 avatar, PNG ZIP or loose PNGs.</small>
               <input type="file" multiple hidden id="story-files" accept=".veadomini,.zip,.png">
@@ -379,7 +386,7 @@ function spriteStore(key, pack) {
 function installAvatar(settings, box) {
     const emotions=standard;
     const enabled=el('story-animate'), port=box.querySelector('input[type=number]');
-    const button=box.querySelector('.story-connection button'), status=box.querySelector('[role=status]');
+    const button=box.querySelector('#story-bridge .story-connection button'), status=box.querySelector('[role=status]');
     const maps=box.querySelector('#story-bridge .story-maps'), hint=box.querySelector('.story-sprite-status');
     const save=()=>ctx().saveSettingsDebounced();
     const picker=el('story-files'), select=el('story-pose'), mapping=el('story-bindings'), auto=el('story-auto');
@@ -483,6 +490,7 @@ function installAvatar(settings, box) {
     function render() {
         clearFrames();
         request++; cached=''; detected='neutral'; last='';
+        exportBtn.disabled=pending || !pack;
         picker.disabled=!key || importing;
         el('story-import').disabled=picker.disabled;
         select.disabled=auto.disabled=el('story-remove').disabled=!pack;
@@ -521,6 +529,63 @@ function installAvatar(settings, box) {
             if (id===revision) {pack=data;render();}
         } catch {if(id===revision) hint.textContent='Browser sprite storage unavailable.';}
     }
+    const bundle=el('story-stc-file'), importBtn=el('story-stc-import'), exportBtn=el('story-stc-export'), report=el('story-stc-report');
+    let pending=false;
+    function bundleBusy(value){
+        pending=value;
+        importBtn.disabled=value;
+        exportBtn.disabled=value || !pack;
+    }
+    importBtn.onclick=()=>bundle.click();
+    bundle.onchange=async()=>{
+        const file=bundle.files[0]; bundle.value='';
+        if(!file || pending) return;
+        bundleBusy(true);
+        report.textContent='Validating character and sprites...';
+        let created='';
+        try {
+            const data=await readSTC(file);
+            if(!confirm('Import '+data.name+' as a new SillyTavern character with '+data.pack.rows.length+' expressions? Only import cards you trust.')){
+                report.textContent='Import cancelled.';return;
+            }
+            const c=ctx(), form=new FormData();
+            form.append('avatar',data.card,'character.png');
+            form.append('file_type','png');
+            form.append('user_name',c.name1);
+            const res=await fetch('/api/characters/import',{method:'POST',headers:c.getRequestHeaders({omitContentType:true}),body:form});
+            if(!res.ok) throw Error('SillyTavern rejected the card ('+res.status+').');
+            const result=await res.json();
+            if(result.error || !result.file_name) throw Error('The server did not return a character filename.');
+            created=result.file_name+'.png';
+            await spriteStore(settings.library+'/'+created,data.pack);
+            await c.getCharacters();
+            const index=ctx().characters.findIndex(ch=>ch.avatar===created);
+            if(index<0) throw Error('Refresh the character list.');
+            await ctx().selectCharacterById(index);
+            if(characterKey()===settings.library+'/'+created) await load();
+            report.textContent='Imported '+data.name+'.'+(characterKey()===settings.library+'/'+created?'':' Open the new character to see the sprites.');
+        } catch(e) {
+            report.textContent=(created?'Card created as '+created+'. Check its saved sprites before retrying. ':'Import failed. ')+e.message;
+        } finally {bundleBusy(false);}
+    };
+    exportBtn.onclick=async()=>{
+        if(!pack||pending||key!==characterKey()) return;
+        const c=ctx(), avatar=c.characters[c.characterId].avatar, snapshot=structuredClone(pack);
+        bundleBusy(true);
+        report.textContent='Packing saved character and sprites...';
+        try {
+            const res=await fetch('/api/characters/export',{method:'POST',headers:c.getRequestHeaders(),body:JSON.stringify({avatar_url:avatar,format:'png'})});
+            if(!res.ok) throw Error('Could not export the saved card ('+res.status+').');
+            const bytes=await writeSTC(await res.blob(),snapshot);
+            const a=document.createElement('a');
+            a.href=URL.createObjectURL(new Blob([bytes],{type:'application/zip'}));
+            a.download=avatar.replace(/\.png$/i,'')+'.stc';
+            document.body.append(a);a.click();a.remove();
+            setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+            report.textContent='Prepared '+a.download+' for download.';
+        } catch(e){report.textContent='Export failed. '+e.message;}
+        finally{bundleBusy(false);}
+    };
     el('story-import').onclick=()=>picker.click();
     picker.onchange=async()=>{
         const files=Array.from(picker.files); picker.value='';
@@ -627,4 +692,89 @@ function installAvatar(settings, box) {
 }
 
 
+
+// STC v1: the card PNG is the single source of character metadata.
+async function stcLibrary() {
+    if (!window.JSZip) await import('/lib/jszip.min.js');
+    return window.JSZip;
+}
+function stcCardName(bytes) {
+    const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.length);
+    const invalid=()=>{throw Error('Expected a SillyTavern PNG character card.');};
+    if (bytes.length<33 || view.getUint32(0)!==0x89504e47 || view.getUint32(4)!==0x0d0a1a0a) invalid();
+    let name='';
+    for(let p=8;p+12<=bytes.length;){
+        const n=view.getUint32(p), end=p+8+n;
+        if(end+4>bytes.length) invalid();
+        if(view.getUint32(p+4)===0x74455874){
+            const str=new TextDecoder().decode(bytes.subarray(p+8,end));
+            if(/^(chara|ccv3)\0/i.test(str)){
+                const raw=atob(str.slice(str.indexOf('\0')+1));
+                const card=JSON.parse(new TextDecoder().decode(Uint8Array.from(raw,ch=>ch.charCodeAt(0))));
+                name=card?.data?.name || card?.name;
+                if(typeof name!=='string' || !name.trim()) invalid();
+                if(/^ccv3/i.test(str)) break;
+            }
+        }
+        p=end+4;
+    }
+    return name || invalid();
+}
+async function writeSTC(card,pack) {
+    const Zip=await stcLibrary(), zip=new Zip();
+    const bytes=new Uint8Array(await card.arrayBuffer());
+    const name=stcCardName(bytes);
+    if(bytes.length>32*1024*1024) throw Error('Character card exceeds 32 MiB.');
+    zip.file('character.png',bytes);
+    const expressions=[];
+    for(const [i,row] of pack.rows.entries()){
+        const frames=[];
+        for(let slot=0;slot<4;slot++){
+            const blob=row.frames[slot];
+            const path=blob?'sprites/'+i+'/'+slot+'.png':null;
+            frames.push(path);
+            if(blob) zip.file(path,new Uint8Array(await blob.arrayBuffer()));
+        }
+        expressions.push({name:row.name,frames});
+    }
+    zip.file('storymode.json',JSON.stringify({format:'storymode-character',version:1,name,card:'character.png',
+        expressions,mapping:pack.mapping,manual:pack.manual},null,2));
+    return zip.generateAsync({type:'uint8array',compression:'STORE'});
+}
+async function readSTC(file) {
+    if(file.size>226*1024*1024) throw Error('Bundle exceeds 226 MiB.');
+    const Zip=await stcLibrary(), zip=await Zip.loadAsync(file);
+    let total=0;
+    function entry(path,max){
+        const f=zip.file(path), size=f?._data?.uncompressedSize;
+        if(!Number.isSafeInteger(size)||size<1||size>max||f.unsafeOriginalName && f.unsafeOriginalName!==path)
+            throw Error('Missing or invalid bundle entry: '+path);
+        return f;
+    }
+    const info=JSON.parse(await entry('storymode.json',131072).async('string'));
+    if(info.format!=='storymode-character'||info.version!==1||info.card!=='character.png') throw Error('Unsupported STC format or version.');
+    if(!Array.isArray(info.expressions)||!info.expressions.length||info.expressions.length>40) throw Error('Invalid expression count.');
+    const card=await entry('character.png',32*1024*1024).async('uint8array');
+    const name=stcCardName(card);
+    if(name!==info.name) throw Error('Character name does not match the card.');
+    const names=new Set(), files=[];
+    for(const [i,row] of info.expressions.entries()){
+        if(typeof row.name!=='string'||!row.name.trim()||row.name.length>120||names.has(row.name)||
+            !Array.isArray(row.frames)||row.frames.length!==4||!row.frames[0]) throw Error('Invalid expression or missing idle frame.');
+        names.add(row.name);
+        for(const [slot,path] of row.frames.entries()){
+            if(path===null) continue;
+            if(path!=='sprites/'+i+'/'+slot+'.png') throw Error('Unexpected frame path.');
+            const f=entry(path,32*1024*1024);
+            total+=f._data.uncompressedSize;
+            if(total>192*1024*1024 || files.length>=100) throw Error('Too many frames or sprite data exceeds 192 MiB.');
+            files.push(new File([await f.async('uint8array')],'pose'+String(i).padStart(3,'0')+'-'+(slot+1)+'.png',{type:'image/png'}));
+        }
+    }
+    if(!Array.isArray(info.mapping)||info.mapping.length>5||info.mapping.some(p=>!Array.isArray(p)||p.length!==2||!standard.includes(p[0])||!names.has(p[1]))||
+        (info.manual!==''&&!names.has(info.manual))) throw Error('Invalid expression mapping.');
+    const pack=await readSpritePack(files);
+    for(const row of pack.rows) row.name=info.expressions[Number(row.name.slice(4))].name;
+    return {name,card:new Blob([card],{type:'image/png'}),pack:{...pack,name:file.name,mapping:info.mapping,manual:info.manual}};
+}
 
