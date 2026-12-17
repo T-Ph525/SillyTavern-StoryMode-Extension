@@ -1,16 +1,27 @@
-# Story Mode 0.7.0
+# Story Mode 0.8.0
 
-A third-party extension for SillyTavern 1.19.1. Character Expressions and the external veadotube app are optional.
+A visual novel interface for SillyTavern 1.19.1 with direct typing, animated characters and portable character bundles.
 
-## Install or update
+## Install
 
-In SillyTavern, open **Extensions > Install extension** and paste the repository URL below. Install and refresh the browser.
+For a manual installation, extract the StoryMode folder into data/default-user/extensions/ under your SillyTavern server. Use your own profile folder. If updating an existing installation, copy the four files into the existing extension folder, replacing the older files. Do not install a second copy. Restart the server and hard-refresh the browser.
 
-https://github.com/T-Ph525/SillyTavern-StoryMode-Extension
+## Import or export a character
 
-If upgrading from a manual installation, back up the old StoryMode folder and move it outside the extensions directory before installing. Running two copies can cause conflicts. Keep the original sprite files for reimport.
+1. Open Extensions > Story Mode > Character bundle and choose **Import .stc**. Select a trusted bundle. You can start without a character selected.
+2. Confirm the name and expression count. This creates a new character, even if you already have one with the same name. SillyTavern stores the card on the server. Story Mode stores sprites in this browser and selects the new character.
+3. Enter Story Mode. Choose a pose or turn on local emotion detection. Enable animation for blinking and timed mouth movement during TTS.
+4. To export, open the desired solo character, save character edits and ensure it has a Story Mode sprite pack. Click **Export .stc**. The download contains the saved PNG character card including its portrait, the imported frames, emotion mappings and manual pose selection. Review card contents before sharing. Chats, API credentials from application settings, local voice settings and WebSocket configuration are excluded.
 
-## Set up a character
+If storage fails after the server creates a card, check for that card before retrying. Use Import sprite pack to attach sprites to an existing character. Keep a backup before clearing site data. Reimporting a bundle creates a new card.
+
+## STC v1
+
+An .stc file is a ZIP with storymode.json, character.png and sprites/{index}/{slot}.png. The character card is a standard SillyTavern PNG with chara or ccv3 text metadata. The manifest includes format "storymode-character", version 1, name, card, expressions, mapping and manual. Each expression has a unique name and four frame paths ordered idle, talking, blink, talking blink. Missing optional frames use null. Mapping is an array of [emotion, expression] pairs. An empty manual string follows the detected emotion.
+
+Use Story Mode's import button for .stc files. SillyTavern's standard character importer accepts the extracted character.png separately.
+
+## Use a separate sprite pack
 
 1. Open a solo character chat. The character card is separate from the sprite pack.
 2. Expand Extensions > Story Mode. Under Character sprites select Import sprite pack. Choose ONE archive or select several loose PNGs together. Existing Character Expressions uploads are not migrated.
